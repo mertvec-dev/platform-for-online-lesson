@@ -2,8 +2,9 @@
 
 from enum import Enum
 from typing import Self
+from urllib.parse import quote_plus
 
-from pydantic import EmailStr, Field, model_validator
+from pydantic import AliasChoices, EmailStr, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_SECRET = "CHANGE_IT_IMMEDIATELY!!!"
@@ -86,14 +87,29 @@ class Config(BaseSettings):
     LIVEKIT_EGRESS_ENABLED: bool = Field(
         default=False, description="Включить автоматическую запись занятий"
     )
-    S3_ACCESS_KEY: str = Field(default="minioadmin", description="S3/MinIO Access Key")
-    S3_SECRET_KEY: str = Field(default="minioadmin", description="S3/MinIO Secret Key")
-    S3_BUCKET: str = Field(
-        default="recordings", description="S3/MinIO Bucket для записей"
+    S3_ACCESS_KEY: str = Field(
+        default="minioadmin",
+        validation_alias=AliasChoices("LIVEKIT_S3_ACCESS_KEY", "S3_ACCESS_KEY"),
+        description="S3/MinIO Access Key",
     )
-    S3_REGION: str = Field(default="us-east-1", description="S3 Region")
+    S3_SECRET_KEY: str = Field(
+        default="minioadmin",
+        validation_alias=AliasChoices("LIVEKIT_S3_SECRET_KEY", "S3_SECRET_KEY"),
+        description="S3/MinIO Secret Key",
+    )
+    S3_BUCKET: str = Field(
+        default="recordings",
+        validation_alias=AliasChoices("LIVEKIT_S3_BUCKET", "S3_BUCKET"),
+        description="S3/MinIO Bucket для записей",
+    )
+    S3_REGION: str = Field(
+        default="us-east-1",
+        validation_alias=AliasChoices("LIVEKIT_S3_REGION", "S3_REGION"),
+        description="S3 Region",
+    )
     S3_ENDPOINT: str = Field(
         default="http://minio:9000",
+        validation_alias=AliasChoices("LIVEKIT_S3_ENDPOINT", "S3_ENDPOINT"),
         description="S3/MinIO Endpoint URL",
     )
     PRESIGNED_URL_TTL_HOURS: int = Field(
@@ -105,11 +121,7 @@ class Config(BaseSettings):
         description="Секрет для LiveKit-webhook (проверка SHA-256 подписи)",
     )
     WEBHOOK_FLUSH_INTERVAL_SECONDS: int = Field(
-        default=300, description="Интервал (сек) сброса webhook-буфера в БД"
-    )
-    LESSON_MAX_DURATION_MINUTES: int = Field(
-        default=10,
-        description="Буфер (мин) сверх плановой длительности для авто-завершения зависших уроков",
+        default=5, description="Интервал (сек) сброса webhook-буфера в БД"
     )
 
     # === SMTP (почта) ===
@@ -163,10 +175,16 @@ class Config(BaseSettings):
         default=60, description="Окно (сек) для webhook-запросов с IP"
     )
 
+    # === Прокси ===
+    TRUST_PROXY_HEADERS: bool = Field(
+        default=False,
+        description="Доверять X-Real-IP / X-Forwarded-For от reverse-proxy (nginx)",
+    )
+
     # === CORS ===
-    ALLOWED_ORIGINS: str = Field(
-        default="http://localhost:3000,http://localhost:5173",
-        description="Разрешённые CORS-источники через запятую. Для dev — адреса фронтенда",
+    ALLOWED_ORIGINS: list[str] = Field(
+        default=["http://localhost:3000", "http://localhost:5173"],
+        description="Список разрешённых источников (CORS) в формате JSON-массива",
     )
 
     @property
@@ -182,9 +200,11 @@ class Config(BaseSettings):
     def model_post_init(self, __context: object) -> None:
         """Инициализация DATABASE_URL и переключение настроек под окружение"""
         if not self.DATABASE_URL:
+            user = quote_plus(self.POSTGRES_USER)
+            password = quote_plus(self.POSTGRES_PASSWORD)
             self.DATABASE_URL = (
-                f"postgresql+asyncpg://{self.POSTGRES_USER}:"
-                f"{self.POSTGRES_PASSWORD}@{self.DATABASE_HOST}:5432/{self.POSTGRES_DB}"
+                f"postgresql+asyncpg://{user}:{password}"
+                f"@{self.DATABASE_HOST}:5432/{self.POSTGRES_DB}"
             )
 
         if self.ENVIRONMENT == Environment.DEVELOPMENT:
@@ -212,15 +232,24 @@ class Config(BaseSettings):
 
         if self.ENVIRONMENT == Environment.PRODUCTION:
             secret_fields["SMTP_PASSWORD"] = self.SMTP_PASSWORD
+            secret_fields["LIVEKIT_API_KEY"] = self.LIVEKIT_API_KEY
+            secret_fields["LIVEKIT_API_SECRET"] = self.LIVEKIT_API_SECRET
 
         for name, value in secret_fields.items():
             if value == DEFAULT_SECRET:
                 errors.append(f"{name} — не переопределён в .env (остался дефолтным)")
-            elif name in ("POSTGRES_PASSWORD", "REDIS_PASSWORD", "SMTP_PASSWORD") and len(value) < MIN_PASSWORD_LENGTH:
+            elif name == "POSTGRES_PASSWORD" and len(value) < MIN_PASSWORD_LENGTH:
                 errors.append(
                     f"{name} — слишком короткий "
                     f"({len(value)} < {MIN_PASSWORD_LENGTH} символов)"
                 )
+
+        if "*" in self.ALLOWED_ORIGINS:
+            errors.append(
+                "ALLOWED_ORIGINS не должен содержать '*' при allow_credentials=True"
+            )
+        if self.ENVIRONMENT == Environment.PRODUCTION and not self.ALLOWED_ORIGINS:
+            errors.append("ALLOWED_ORIGINS — должен содержать хотя бы один домен")
 
         # Дефолтный пароль админа не должен совпадать с плейсхолдером
         if self.DEFAULT_ADMIN_PASSWORD == DEFAULT_SECRET:

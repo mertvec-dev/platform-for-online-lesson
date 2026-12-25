@@ -7,9 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ....models import Course, User
 from ...core import db
-from ...core.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
 from ...core.response import ApiResponse
 from ..auth.dependencies import get_current_user
+from ..chat.router import chat_history_router
 from .dependencies import (
     ensure_can_create_course,
     ensure_can_delete_course_by_slug,
@@ -32,6 +32,7 @@ course_router.include_router(invites_router)
 course_router.include_router(teacher_router)
 course_router.include_router(membership_router)
 course_router.include_router(lesson_router)
+course_router.include_router(chat_history_router)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
     "/create",
     summary="Создать курс",
     response_model=ApiResponse[CourseRead],
+    status_code=status.HTTP_201_CREATED,
 )
 async def create_course(
     body: CreateCourse,
@@ -71,16 +73,11 @@ async def create_course(
 async def get_my_courses(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(db.get_session),
-    limit: int = DEFAULT_PAGE_SIZE,
-    offset: int = 0,
 ):
     logger.info(
-        "GET /courses/my — запрос списка курсов пользователя %d (limit=%d, offset=%d)",
-        current_user.id, limit, offset,
+        "GET /courses/my — запрос списка курсов пользователя %d", current_user.id
     )
-    courses = await course_service.list_user_courses(
-        current_user.id, session, limit=min(limit, MAX_PAGE_SIZE), offset=offset,
-    )
+    courses = await course_service.list_user_courses(current_user.id, session)
 
     return ApiResponse.ok(
         data=courses,

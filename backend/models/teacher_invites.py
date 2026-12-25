@@ -4,7 +4,7 @@
 При регистрации с валидным токеном пользователь сразу получает роль teacher.
 """
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from sqlalchemy import CheckConstraint, DateTime, String
@@ -58,13 +58,13 @@ class TeacherInvite(SQLModel, table=True):
         sa_type=DateTime(timezone=True),  # type: ignore[arg-type]
     )
     created_at: datetime = Field(
-        default_factory=lambda: datetime.now(UTC),
+        default_factory=lambda: datetime.now(timezone.utc),
         sa_type=DateTime(timezone=True),  # type: ignore[arg-type]
     )
     updated_at: datetime = Field(
-        default_factory=lambda: datetime.now(UTC),
+        default_factory=lambda: datetime.now(timezone.utc),
         sa_type=DateTime(timezone=True),  # type: ignore[arg-type]
-        sa_column_kwargs={"onupdate": lambda: datetime.now(UTC)},
+        sa_column_kwargs={"onupdate": lambda: datetime.now(timezone.utc)},
     )
 
     # Отношения

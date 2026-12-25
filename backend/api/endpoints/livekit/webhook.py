@@ -1,15 +1,14 @@
-"""Эндпоинты LiveKit: webhook-обработчик событий с проверкой подписи."""
+"""Эндпоинты LiveKit: webhook-обработчик событий с проверкой JWT-подписи."""
 
-import hashlib
-import hmac
-import json
 import logging
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Header, Request
+from livekit.api import TokenVerifier, WebhookReceiver
 from starlette.responses import Response
 
 from backend.api.core.config import settings
+from backend.api.core.network import get_client_ip
 from backend.api.core.redis import redis_client
 from backend.api.core.redis_keys import (
     WEBHOOK_IP_LIMIT,
@@ -24,26 +23,60 @@ logger = logging.getLogger(__name__)
 livekit_webhook_router = APIRouter(prefix="/livekit", tags=["livekit-webhooks"])
 
 
-def _verify_signature(body: bytes, authorization: str | None) -> bool:
-    """Проверяет SHA-256 подпись LiveKit-вебхука."""
-    if not authorization:
-        return False
-
-    expected = hmac.new(
-        settings.LIVEKIT_API_KEY.encode(),
-        body,
-        hashlib.sha256,
-    ).hexdigest()
-
-    return hmac.compare_digest(expected, authorization)
+def _get_webhook_receiver() -> WebhookReceiver:
+    verifier = TokenVerifier(
+        api_key=settings.LIVEKIT_API_KEY,
+        api_secret=settings.LIVEKIT_API_SECRET,
+    )
+    return WebhookReceiver(verifier)
 
 
-def _client_ip(request: Request) -> str:
-    """Извлекает IP клиента, учитывая X-Forwarded-For."""
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+def _parse_timestamp(raw: int | float | str | None) -> datetime:
+    """Парсит timestamp из LiveKit webhook (Unix epoch сек или ISO-8601)."""
+    if raw is None or raw == "" or raw == 0:
+        return datetime.now(timezone.utc)
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        try:
+            return datetime.fromtimestamp(raw, tz=timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            return datetime.now(timezone.utc)
+    if isinstance(raw, str):
+        try:
+            return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                return datetime.fromtimestamp(float(raw), tz=timezone.utc)
+            except (OSError, OverflowError, ValueError):
+                return datetime.now(timezone.utc)
+    return datetime.now(timezone.utc)
+
+
+def _extract_session_id(event) -> str | None:
+    """Возвращает стабильный SID сессии участника LiveKit.
+
+    В LiveKit `event.id` различается у `participant_joined` и `participant_left`,
+    а `event.participant.sid` одинаковый на всю сессию подключения — это критично
+    при быстром переносе между breakout-комнатами.
+    """
+    participant = getattr(event, "participant", None)
+    participant_sid = getattr(participant, "sid", "") if participant is not None else ""
+    return participant_sid or getattr(event, "id", "") or None
+
+
+def _extract_egress_location(egress_info) -> str:
+    """Извлекает путь/URL готового файла из LiveKit EgressInfo."""
+    file_results = getattr(egress_info, "file_results", None) or []
+    for item in file_results:
+        location = getattr(item, "location", "") or getattr(item, "filename", "")
+        if location:
+            return location
+
+    legacy_file = getattr(egress_info, "file", None)
+    if legacy_file is not None:
+        return getattr(legacy_file, "location", "") or getattr(
+            legacy_file, "filename", ""
+        )
+    return ""
 
 
 @livekit_webhook_router.post(
@@ -55,7 +88,7 @@ async def livekit_webhook(
     authorization: str | None = Header(default=None),
 ) -> Response:
     # Rate-limit: защита от флуда до проверки подписи
-    ip = _client_ip(request)
+    ip = get_client_ip(request)
     count = await redis_client.incr_with_ttl(
         ratelimit_webhook_ip_key(ip), WEBHOOK_IP_WINDOW
     )
@@ -63,32 +96,30 @@ async def livekit_webhook(
         logger.warning("Webhook: слишком много запросов с IP %s, отбрасываем", ip)
         return Response(status_code=429)
 
-    body = await request.body()
-
-    if not _verify_signature(body, authorization):
-        logger.warning("Webhook: недействительная подпись")
+    if not authorization:
+        logger.warning("Webhook: отсутствует заголовок Authorization")
         return Response(status_code=401)
 
+    body = await request.body()
     try:
-        payload = json.loads(body)
-    except json.JSONDecodeError:
-        logger.warning("Webhook: тело запроса не является JSON")
-        return Response(status_code=400)
+        body_str = body.decode("utf-8")
+        event = _get_webhook_receiver().receive(body_str, authorization)
+    except Exception:
+        logger.warning("Webhook: недействительная подпись или тело запроса")
+        return Response(status_code=401)
 
-    event = payload.get("event", "unknown")
-    room = payload.get("room", {})
-    room_name = room.get("name", "")
-    participant = payload.get("participant", {})
-    participant_id = participant.get("identity", "")
+    event_name = event.event or "unknown"
+    room_name = event.room.name if event.room else ""
+    participant_id = event.participant.identity if event.participant else ""
 
     logger.info(
         "Webhook: %s, комната: %s, участник: %s",
-        event,
+        event_name,
         room_name,
         participant_id,
     )
 
-    if event in ("participant_joined", "participant_left"):
+    if event_name in ("participant_joined", "participant_left"):
         parsed = parse_room_name(room_name)
         if parsed is None:
             logger.debug(
@@ -108,13 +139,13 @@ async def livekit_webhook(
             )
             return Response(status_code=200)
 
-        ts = _parse_timestamp(payload.get("created_at") or payload.get("timestamp"))
-        session_id = payload.get("id") or None
-        ts_field = "joined_at" if event == "participant_joined" else "left_at"
+        ts = _parse_timestamp(event.created_at)
+        session_id = _extract_session_id(event)
+        ts_field = "joined_at" if event_name == "participant_joined" else "left_at"
 
         await worker.push(
             {
-                "event": event,
+                "event": event_name,
                 "lesson_id": lesson_id,
                 "user_id": user_id,
                 "session_id": session_id,
@@ -122,12 +153,7 @@ async def livekit_webhook(
             }
         )
 
-    elif event == "room_finished":
-        parsed = parse_room_name(room_name)
-        if parsed is not None:
-            _course_id, lesson_id = parsed
-            await _finish_lesson_on_room_finished(lesson_id)
-
+    elif event_name == "room_finished":
         try:
             await worker.flush_now()
         except Exception:
@@ -135,21 +161,13 @@ async def livekit_webhook(
                 "Принудительный флаш буфера при завершении комнаты провален"
             )
 
-    elif event == "egress_ended":
-        egress_id = payload.get("egress_id", "")
-        file_path = payload.get("output", {}).get("location", "")
+    elif event_name == "egress_ended":
+        egress_info = event.egress_info
+        egress_id = egress_info.egress_id if egress_info else ""
+        file_path = _extract_egress_location(egress_info) if egress_info else ""
         await _save_recording_url(egress_id, file_path)
 
     return Response(status_code=200)
-
-
-def _parse_timestamp(raw: str | None) -> datetime:
-    if not raw:
-        return datetime.now(UTC)
-    try:
-        return datetime.fromisoformat(raw)
-    except ValueError:
-        return datetime.now(UTC)
 
 
 async def _save_recording_url(egress_id: str, file_path: str) -> None:
@@ -167,7 +185,7 @@ async def _save_recording_url(egress_id: str, file_path: str) -> None:
         async with db.session() as session:
             stmt = (
                 update(Lesson)
-                .where(Lesson.egress_id == egress_id)
+                .where(Lesson.egress_id == egress_id)  # type: ignore[arg-type]
                 .values(recording_url=file_path)
             )
             await session.execute(stmt)
@@ -175,30 +193,3 @@ async def _save_recording_url(egress_id: str, file_path: str) -> None:
             logger.info("Запись сохранена: egress_id=%s, path=%s", egress_id, file_path)
     except Exception:
         logger.exception("Ошибка сохранения recording_url для egress_id=%s", egress_id)
-
-
-async def _finish_lesson_on_room_finished(lesson_id: int) -> None:
-    """Останавливает Egress и завершает урок при room_finished (препод закрыл вкладку)."""
-    try:
-        from backend.api.core.database import db
-        from backend.api.core.egress_service import egress_service
-        from backend.models.lessons import Lesson, LessonStatus
-
-        async with db.session() as session:
-            lesson = await session.get(Lesson, lesson_id)
-            if lesson is None:
-                return
-            if lesson.status != LessonStatus.RUNNING:
-                return  # уже завершён через end_lesson
-
-            if lesson.egress_id:
-                await egress_service.stop_recording(lesson.egress_id)
-                # egress_id НЕ сбрасываем — egress_ended вебхук использует его
-                # для поиска урока при сохранении recording_url
-
-            lesson.status = LessonStatus.ENDED
-            lesson.ended_at = datetime.now(UTC)
-            await session.commit()
-            logger.info("Урок %d завершён по room_finished", lesson_id)
-    except Exception:
-        logger.exception("Ошибка завершения урока %d по room_finished", lesson_id)

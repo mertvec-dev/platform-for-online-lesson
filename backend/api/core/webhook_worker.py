@@ -5,18 +5,30 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import datetime, timedelta, UTC
+from datetime import datetime, timezone
 
 from sqlalchemy import select as sa_select
 
-from backend.api.core.config import settings
 from backend.api.core.database import Database
 from backend.api.core.redis import redis_client
 from backend.api.core.redis_keys import WEBHOOK_BUFFER, WEBHOOK_FLUSH_INTERVAL
-from backend.models.lessons import Lesson, LessonStatus
 from backend.models.lessons_logs import LessonLog
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    """Приводит naive datetime (например, из SQLite) к UTC для безопасной разницы."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _parse_ts(val: str | None) -> datetime:
+    if not val:
+        return datetime.now(timezone.utc)
+    try:
+        return _ensure_utc(datetime.fromisoformat(val.replace("Z", "+00:00")))
+    except ValueError:
+        return datetime.now(timezone.utc)
 
 
 class WebhookBufferWorker:
@@ -64,10 +76,6 @@ class WebhookBufferWorker:
                 await self._flush()
             except Exception:
                 logger.exception("Периодический флаш буфера провален")
-            try:
-                await self._cleanup_stale_lessons()
-            except Exception:
-                logger.exception("Зачистка зависших уроков провалена")
 
     async def _flush(self) -> None:
         if self._db is None:
@@ -78,6 +86,8 @@ class WebhookBufferWorker:
         if length == 0:
             return
 
+        # Атомарно забираем и очищаем буфер; если запись в БД упадёт ниже,
+        # вернём raw_items в хвост списка (старые события), чтобы не потерять их.
         pipe = client.pipeline()
         pipe.lrange(WEBHOOK_BUFFER, 0, -1)
         pipe.delete(WEBHOOK_BUFFER)
@@ -86,8 +96,11 @@ class WebhookBufferWorker:
         if not raw_items:
             return
 
+        # push() использует LPUSH, поэтому новые события лежат в начале списка.
+        # Разворачиваем в хронологический порядок, чтобы пара leave -> join
+        # внутри одного 5-секундного окна корректно закрыла старую сессию.
         events: list[dict] = []
-        for item in raw_items:
+        for item in reversed(raw_items):
             try:
                 events.append(json.loads(item))
             except json.JSONDecodeError:
@@ -98,76 +111,44 @@ class WebhookBufferWorker:
 
         logger.info("Флаш %d webhook-событий из буфера", len(events))
 
-        joins = [e for e in events if e.get("event") == "participant_joined"]
-        leaves = [e for e in events if e.get("event") == "participant_left"]
-
-        async with self._db.session() as session:
-            if joins:
-                logs_to_insert = [
-                    LessonLog(
-                        lesson_id=j["lesson_id"],
-                        user_id=j["user_id"],
-                        session_id=j.get("session_id"),
-                        joined_at=_parse_ts(j.get("joined_at")),
-                        webhook_received_at=datetime.now(UTC),
-                    )
-                    for j in joins
-                ]
-                session.add_all(logs_to_insert)
-                await session.flush()
-
-            if leaves:
-                for lv in leaves:
-                    log = await _find_open_log(session, lv)
-                    if log is not None:
-                        log.left_at = _parse_ts(lv.get("left_at"))
-                        log.duration_seconds = int(
-                            (log.left_at - log.joined_at).total_seconds()
+        try:
+            async with self._db.session() as session:
+                for event in events:
+                    event_name = event.get("event")
+                    if event_name == "participant_joined":
+                        log = LessonLog(
+                            lesson_id=event["lesson_id"],
+                            user_id=event["user_id"],
+                            session_id=event.get("session_id"),
+                            joined_at=_parse_ts(event.get("joined_at")),
+                            webhook_received_at=datetime.now(timezone.utc),
                         )
-                        log.webhook_received_at = datetime.now(UTC)
+                        session.add(log)
+                        # flush нужен, чтобы последующий participant_left
+                        # в том же батче увидел только что созданную запись.
+                        await session.flush()
 
-            await session.commit()
+                    elif event_name == "participant_left":
+                        log = await _find_open_log(session, event)
+                        if log is not None:
+                            left_at = _parse_ts(event.get("left_at"))
+                            joined_at = _ensure_utc(log.joined_at)
+                            log.left_at = left_at if left_at >= joined_at else joined_at
+                            log.duration_seconds = max(
+                                0,
+                                int((log.left_at - joined_at).total_seconds()),
+                            )
+                            log.webhook_received_at = datetime.now(timezone.utc)
 
-    async def _cleanup_stale_lessons(self) -> None:
-        """Принудительно завершает уроки, висящие в RUNNING дольше планового времени."""
-        if self._db is None:
-            return
-
-        buffer = timedelta(minutes=settings.LESSON_MAX_DURATION_MINUTES)
-
-        async with self._db.session() as session:
-            stmt = sa_select(Lesson).where(
-                Lesson.status == LessonStatus.RUNNING,
-                Lesson.started_at.is_not(None),
-            )
-            result = await session.execute(stmt)
-            running_lessons = result.scalars().all()
-
-            now = datetime.now(UTC)
-            stale = [
-                lesson
-                for lesson in running_lessons
-                if lesson.scheduled_at + timedelta(minutes=lesson.duration_minutes) + buffer < now
-            ]
-
-            if not stale:
-                return
-
-            from backend.api.core.egress_service import egress_service
-
-            for lesson in stale:
-                logger.warning(
-                    "Урок %d висит в RUNNING с %s (план: %s + %d мин), принудительно завершаем",
-                    lesson.id, lesson.started_at, lesson.scheduled_at, lesson.duration_minutes,
-                )
-                if lesson.egress_id:
-                    await egress_service.stop_recording(lesson.egress_id)
-                    # egress_id не сбрасываем — egress_ended вебхук использует его
-                lesson.status = LessonStatus.ENDED
-                lesson.ended_at = now
-
-            await session.commit()
-            logger.info("Зачищено %d зависших уроков", len(stale))
+                await session.commit()
+        except Exception:
+            # Возвращаем исходные элементы в хвост (LPUSH кладёт новые в голову),
+            # сохраняя исходный порядок для следующей попытки флаша.
+            try:
+                await client.rpush(WEBHOOK_BUFFER, *raw_items)
+            except Exception:
+                logger.exception("Не удалось вернуть webhook-события в Redis-буфер")
+            raise
 
 
 async def _find_open_log(session, lv: dict) -> LessonLog | None:
@@ -198,15 +179,6 @@ async def _find_open_log(session, lv: dict) -> LessonLog | None:
     )
     result = await session.execute(stmt)
     return result.scalars().first()
-
-
-def _parse_ts(val: str | None) -> datetime:
-    if not val:
-        return datetime.now(UTC)
-    try:
-        return datetime.fromisoformat(val)
-    except ValueError:
-        return datetime.now(UTC)
 
 
 worker = WebhookBufferWorker()

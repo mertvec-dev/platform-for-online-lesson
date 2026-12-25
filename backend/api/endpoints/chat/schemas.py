@@ -7,6 +7,11 @@ from pydantic import BaseModel, Field
 
 class CreateChatMessage(BaseModel):
     course_id: int = Field(..., description="Идентификатор курса")
+    lesson_id: int | None = Field(
+        default=None,
+        ge=1,
+        description="ID урока (если сообщение относится к чату урока, иначе NULL)",
+    )
     text: str = Field(
         ...,
         min_length=1,
@@ -27,6 +32,7 @@ class UpdateChatMessage(BaseModel):
 class ChatMessageRead(BaseModel):
     id: int
     course_id: int
+    lesson_id: int | None = None
     author_id: int
     text: str
     created_at: datetime
@@ -35,6 +41,8 @@ class ChatMessageRead(BaseModel):
 
 class ChatMessageListItem(BaseModel):
     id: int
+    lesson_id: int | None = None
     author_id: int
+    author_name: str
     text: str
     created_at: datetime

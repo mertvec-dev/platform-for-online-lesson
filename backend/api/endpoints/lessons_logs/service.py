@@ -12,9 +12,10 @@ from backend.models.lessons_logs import LessonLog
 logger = logging.getLogger(__name__)
 
 # Извлекает ID курса и урока из названия комнаты.
-# Ожидаемый формат: "course_123_lesson_456"
+# Поддерживаются основная комната "course_123_lesson_456"
+# и breakout-комнаты "course_123_lesson_456_group_practice".
 # Возвращает: group(1) = course_id, group(2) = lesson_id
-_ROOM_NAME_RE = re.compile(r"^course_(\d+)_lesson_(\d+)$")
+_ROOM_NAME_RE = re.compile(r"^course_(\d+)_lesson_(\d+)(?:_group_[a-z0-9_-]+)?$")
 
 
 def parse_room_name(room_name: str) -> tuple[int, int] | None:

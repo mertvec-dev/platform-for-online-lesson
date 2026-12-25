@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
     "/",
     summary="Создать инвайт-токен для преподавателя",
     response_model=ApiResponse[TeacherInviteRead],
+    status_code=status.HTTP_201_CREATED,
 )
 async def create_teacher_invite(
     body: CreateTeacherInvite,
@@ -75,7 +76,7 @@ async def update_teacher_invite(
     body: UpdateTeacherInvite,
     session: AsyncSession = Depends(db.get_session),
 ):
-    logger.info("PATCH /admin/teacher-invites/%s — обновление инвайт-токена", token)
+    logger.info("PATCH /admin/teacher-invites/{token} — обновление инвайт-токена")
     invite = await teacher_invite_service.get_by_token(token, session)
     if invite is None:
         raise HTTPException(
@@ -102,7 +103,7 @@ async def delete_teacher_invite(
     token: str,
     session: AsyncSession = Depends(db.get_session),
 ):
-    logger.info("DELETE /admin/teacher-invites/%s — удаление инвайт-токена", token)
+    logger.info("DELETE /admin/teacher-invites/{token} — удаление инвайт-токена")
     invite = await teacher_invite_service.get_by_token(token, session)
     if invite is None:
         raise HTTPException(

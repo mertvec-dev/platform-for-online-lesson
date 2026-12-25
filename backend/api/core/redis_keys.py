@@ -23,6 +23,12 @@ RATELIMIT_WEBHOOK_IP = "ratelimit:webhook:ip"
 REFRESH_JTI = "refresh:jti"
 
 # =============================================================================
+# Breakout-комнаты (эфемерное состояние внутри идущего урока)
+# =============================================================================
+
+BREAKOUT_TTL_SECONDS = 6 * 60 * 60  # 6 часов с запасом на длинный урок
+
+# =============================================================================
 # Буфер webhook
 # =============================================================================
 
@@ -107,3 +113,13 @@ def ratelimit_login_ip_key(ip: str) -> str:
 def ratelimit_webhook_ip_key(ip: str) -> str:
     """`ratelimit:webhook:ip:<ip>` — счётчик webhook-запросов с IP"""
     return f"{RATELIMIT_WEBHOOK_IP}:{ip}"
+
+
+def breakout_groups_key(lesson_id: int) -> str:
+    """`lesson:<id>:breakout:groups` — множество активных breakout-групп урока."""
+    return f"lesson:{lesson_id}:breakout:groups"
+
+
+def breakout_assignments_key(lesson_id: int) -> str:
+    """`lesson:<id>:breakout:assignments` — Redis Hash `user_id -> group`."""
+    return f"lesson:{lesson_id}:breakout:assignments"

@@ -14,8 +14,8 @@ class RegistrationSchema(BaseModel):
     password: str = Field(
         ...,
         min_length=12,
-        max_length=128,
-        description="Пароль пользователя",
+        max_length=72,
+        description="Пароль пользователя (не более 72 байт в UTF-8 для bcrypt)",
         json_schema_extra={"example": "superstrongpassword"},
     )
     first_name: str = Field(
@@ -43,6 +43,8 @@ class RegistrationSchema(BaseModel):
     def validate_password(cls, value: str) -> str:
         if len(value) < 12:
             raise ValueError("Пароль должен содержать не менее 12 символов")
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Пароль не должен превышать 72 байта в UTF-8")
         return value
 
 
@@ -83,10 +85,17 @@ class AuthSchema(BaseModel):
     password: str = Field(
         ...,
         min_length=12,
-        max_length=128,
-        description="Пароль пользователя",
+        max_length=72,
+        description="Пароль пользователя (не более 72 байт в UTF-8 для bcrypt)",
         json_schema_extra={"example": "superstrongandpowerfulpassword"},
     )
+
+    @field_validator("password")
+    @classmethod
+    def validate_login_password(cls, value: str) -> str:
+        if len(value.encode("utf-8")) > 72:
+            raise ValueError("Пароль не должен превышать 72 байта в UTF-8")
+        return value
 
 
 class TokenPair(BaseModel):

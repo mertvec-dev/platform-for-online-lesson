@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ....models import User
 from ...core import ApiResponse, db
-from ...core.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE
+from ...core.pagination import PaginationParams
 from ..auth.dependencies import get_current_user, require_admin
 from .schemas import (
     SetActivePayload,
@@ -77,14 +77,15 @@ async def update_me(
 )
 async def get_users(
     session: AsyncSession = Depends(db.get_session),
-    limit: int = DEFAULT_PAGE_SIZE,
-    offset: int = 0,
+    pagination: PaginationParams = Depends(),
 ):
     logger.info(
-        "GET /users/ — запрос списка пользователей (limit=%d, offset=%d)", limit, offset
+        "GET /users/ — запрос списка пользователей (limit=%d, offset=%d)",
+        pagination.limit,
+        pagination.offset,
     )
     users = await user_service.get_users(
-        session, limit=min(limit, MAX_PAGE_SIZE), offset=offset
+        session, limit=pagination.limit, offset=pagination.offset
     )
     return ApiResponse.ok(
         data=users,

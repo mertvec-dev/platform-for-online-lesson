@@ -13,9 +13,10 @@ server {
     }
 }
 
-# HTTPS: API + WebSocket
+# HTTPS: API + WebSocket + LiveKit Signaling
 server {
-    listen 443 ssl http2;
+    listen 443 ssl;
+    http2 on;
     server_name ${DOMAIN_NAME};
 
     # === SSL ===============================================================
@@ -33,20 +34,34 @@ server {
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
-    add_header X-XSS-Protection "1; mode=block" always;
     add_header Referrer-Policy "no-referrer-when-downgrade" always;
-
-    # === Rate-limit ========================================================
-    limit_req zone=api_limit burst=50 nodelay;
-    limit_req_status 429;
 
     # === ACME challenge для certbot renewal ================================
     location /.well-known/acme-challenge/ {
         root /var/www/certbot;
     }
 
+    # === LiveKit WebSocket signaling (wss://${DOMAIN_NAME}/livekit) ========
+    location /livekit/ {
+        proxy_pass http://livekit:7880/;
+
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_redirect off;
+    }
+
     # === Backend API + WebSocket ===========================================
     location / {
+        limit_req zone=api_limit burst=50 nodelay;
+        limit_req_status 429;
+
         proxy_pass http://backend:8000;
 
         # Стандартные прокси-заголовки

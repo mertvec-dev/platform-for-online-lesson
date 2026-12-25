@@ -39,6 +39,7 @@ async def get_invite_ref(
     "/{slug}/invite",
     summary="Создать инвайт-ссылку",
     response_model=ApiResponse[CourseInviteRead],
+    status_code=status.HTTP_201_CREATED,
 )
 async def create_invite_ref(
     body: CreateCourseInvite,

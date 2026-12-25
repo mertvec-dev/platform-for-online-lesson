@@ -104,10 +104,11 @@
 ### `/auth/refresh` — Обновление токенов
 
 Выпускает новую пару токенов по действующему refresh-токену. Старый refresh-токен отзывается (jti удаляется из whitelist).
+Токен можно передать либо в JSON-теле, либо через httponly-куку `refresh_token` (если тело не передано).
 
 **Метод:** `POST`
 
-**Тело запроса:**
+**Тело запроса (опционально, если есть кука `refresh_token`):**
 ```json
 {
     "refresh_token": "eyJhbG..."
@@ -119,8 +120,30 @@
 | Код | Описание |
 |-----|----------|
 | `200` | Токены обновлены. В теле: `ApiResponse[TokenPair]` |
-| `401` | Невалидный, истёкший или уже отозванный refresh-токен |
+| `401` | Отсутствует, невалидный, истёкший или уже отозванный refresh-токен |
+| `403` | Пользователь деактивирован |
 | `404` | Пользователь из токена не найден в БД |
+
+---
+
+### `/auth/logout` — Выход из системы
+
+Отзывает `refresh_token` (удаляет его `jti` из Redis-whitelist) и очищает httponly-куки `access_token` и `refresh_token`. Работает идемпотентно и не требует живого `access_token`.
+
+**Метод:** `POST`
+
+**Тело запроса (опционально, если есть кука `refresh_token`):**
+```json
+{
+    "refresh_token": "eyJhbG..."
+}
+```
+
+**Ответы:**
+
+| Код | Описание |
+|-----|----------|
+| `200` | Выход выполнен. В теле: `ApiResponse[None]` |
 
 ---
 
@@ -469,10 +492,36 @@ room_finished → flush_now() вне очереди
 
 ---
 
+## История чата и breakout-комнаты
+
+### `GET /courses/{slug}/messages` — История сообщений чата
+Query: `before_id` (int, опционально) — cursor-пагинация.
+Доступ: участники курса, преподаватели курса, администратор.
+
+### `POST /courses/{slug}/lessons/{lesson_id}/breakout/move` — Перенести участников
+Тело запроса:
+```json
+{
+    "user_ids": [2, 5],
+    "group": "practice",
+    "kick_from_previous": true
+}
+```
+Доступ: преподаватель курса, создатель, администратор. Урок должен быть в статусе `running`.
+Уведомляет выбранных участников через WebSocket событием `{"type": "room_switch", "lesson_id": ..., "group": ..., "room_name": ..., "ws_url": ..., "token": ...}`.
+
+### `POST /courses/{slug}/lessons/{lesson_id}/breakout/recall-all` — Вернуть всех в основную комнату
+Переводит всех пользователей из breakout-групп обратно в `main` и очищает Redis-состояние.
+
+### `GET /courses/{slug}/lessons/{lesson_id}/breakout/state` — Состояние breakout-комнат
+Возвращает список активных групп и карту `user_id -> group`.
+
+---
+
 ## Общие правила
 
 - Все ответы — в обёртке `ApiResponse`: `is_success`, `message`, `status_code`, `data`
-- Аутентификация: JWT через заголовок `Authorization: Bearer <token>` или httponly куку
-- Swagger: `/docs`, ReDoc: `/redoc`
-- Дефолтный админ при первом запуске: `admin@example.com` / `admin123456`
+- Аутентификация: REST — `Authorization: Bearer <access_token>`, WebSocket — httponly кука `access_token`
+- Swagger: `/docs`, ReDoc: `/redoc` (отключены в `production`)
+- Дефолтный админ при первом запуске задаётся через `DEFAULT_ADMIN_EMAIL` / `DEFAULT_ADMIN_PASSWORD` в `.env`
 - Почта в dev: Mailpit на `http://localhost:8025`

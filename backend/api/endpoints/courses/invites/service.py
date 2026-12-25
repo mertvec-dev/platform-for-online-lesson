@@ -5,12 +5,17 @@ from datetime import datetime, timezone
 from secrets import token_urlsafe
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .....models import CourseInvite, CourseMembership
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    """Приводит naive datetime (например, из SQLite) к UTC для безопасного сравнения."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 class InviteRefCourseService:
@@ -42,7 +47,13 @@ class InviteRefCourseService:
         course_id: int,
         session: AsyncSession,
     ) -> CourseInvite:
-        stmt = select(CourseInvite).where(CourseInvite.course_id == course_id)  # type: ignore[arg-type]
+        # Если на курс создано несколько ссылок, детерминированно берём последнюю.
+        stmt = (
+            select(CourseInvite)
+            .where(CourseInvite.course_id == course_id)  # type: ignore[arg-type]
+            .order_by(CourseInvite.created_at.desc())  # type: ignore[attr-defined]
+            .limit(1)
+        )
 
         result = await session.execute(stmt)
 
@@ -88,13 +99,14 @@ class InviteRefCourseService:
                 detail="Ссылка деактивирована.",
             )
 
-        if invite_ref.expires_at and invite_ref.expires_at < datetime.now(timezone.utc):
+        now = datetime.now(timezone.utc)
+        if invite_ref.expires_at and _ensure_utc(invite_ref.expires_at) < now:
             raise HTTPException(
                 status_code=status.HTTP_410_GONE,
                 detail="Срок действия ссылки истёк.",
             )
 
-        if invite_ref.max_uses and invite_ref.used_count >= invite_ref.max_uses:
+        if invite_ref.max_uses is not None and invite_ref.used_count >= invite_ref.max_uses:
             raise HTTPException(
                 status_code=status.HTTP_410_GONE,
                 detail="Лимит использований исчерпан.",
@@ -114,14 +126,37 @@ class InviteRefCourseService:
                 detail="Вы уже являетесь участником.",
             )
 
+        # Атомарный инкремент used_count в рамках той же транзакции, что и
+        # создание membership: при гонке запросов лимит max_uses не будет превышен.
+        consume_stmt = (
+            update(CourseInvite)
+            .where(
+                CourseInvite.id == invite_ref.id,  # type: ignore[arg-type]
+                CourseInvite.is_active.is_(True),  # type: ignore[attr-defined]
+                or_(
+                    CourseInvite.max_uses.is_(None),  # type: ignore[attr-defined]
+                    CourseInvite.used_count < CourseInvite.max_uses,  # type: ignore[arg-type]
+                ),
+                or_(
+                    CourseInvite.expires_at.is_(None),  # type: ignore[attr-defined]
+                    CourseInvite.expires_at >= now,  # type: ignore[arg-type]
+                ),
+            )
+            .values(used_count=CourseInvite.used_count + 1)
+        )
+        consume_result = await session.execute(consume_stmt)
+        if consume_result.rowcount != 1:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="Лимит использований исчерпан или ссылка деактивирована.",
+            )
+
         membership = CourseMembership(
             course_id=invite_ref.course_id,
             user_id=user_id,
             invite_id=invite_ref.id,
             added_via_invite_link=True,
         )
-
-        invite_ref.used_count += 1
 
         session.add(membership)
         await session.commit()

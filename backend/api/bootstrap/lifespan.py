@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from ..core import db, redis_client
+from ..core.egress_service import egress_service
 from ..core.webhook_worker import worker
 from ..core.websocket import websocket_manager
 from .pre_startup import run_tests
@@ -33,6 +34,7 @@ async def app_lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Остановка приложения")
     await websocket_manager.shutdown()
     await worker.stop()
+    await egress_service.close()
     await redis_client.close()
     await db.close()
     logger.info("Приложение остановлено")

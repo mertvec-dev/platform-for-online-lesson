@@ -18,12 +18,6 @@ services:
     volumes:
       - ./backend:/app/backend
     command: uvicorn backend.api.main:app --host 0.0.0.0 --port 8000 --reload
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/')"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
 
   database:
     image: postgres:15-alpine
@@ -55,7 +49,7 @@ services:
     volumes:
       - ./data/redis:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD} ping"]
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$${REDIS_PASSWORD}\" ping"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -79,15 +73,19 @@ services:
     image: livekit/livekit-server:v1.8.4
     container_name: livekit
     ports:
-      - "7880:7880" # WebRTC / WebSocket
-      - "7881:7881" # HTTP API
-      - "50000-50100:50000-50100" # RTC (WebRTC media)
+      - "7880:7880" # HTTP API / WebSocket
+      - "7881:7881" # RTC over TCP (fallback)
+      - "50000-50100:50000-50100/udp" # RTC media (UDP)
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
       LIVEKIT_PORT: "7880"
       LIVEKIT_RTC_PORT_RANGE_START: "50000"
       LIVEKIT_RTC_PORT_RANGE_END: "50100"
-      LIVEKIT_RTC_STUN_SERVERS: "stun:stun.l.google.com:19302"
+      LIVEKIT_RTC_TCP_PORT: "7881"
+      # Для локальной разработки в Docker Desktop: объявляем 127.0.0.1 вместо
+      # внутреннего IP контейнера (172.x.x.x) и не ходим во внешний STUN/NAT.
+      LIVEKIT_RTC_NODE_IP: "127.0.0.1"
+      LIVEKIT_RTC_USE_EXTERNAL_IP: "false"
       LIVEKIT_REDIS_ADDRESS: "redis:6379"
       LIVEKIT_REDIS_PASSWORD: "${REDIS_PASSWORD}"
       LIVEKIT_CONFIG: |
@@ -101,7 +99,7 @@ services:
       redis:
         condition: service_healthy
       backend:
-        condition: service_healthy
+        condition: service_started
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:7880"]
       interval: 10s
@@ -109,9 +107,11 @@ services:
       retries: 5
       start_period: 10s
 
-  # MinIO — S3-совместимое хранилище для записи занятий (dev)
+  # MinIO — S3-совместимое хранилище для записи занятий (dev).
+  # Официальный образ minio/minio удалён с Docker Hub, а cgr.dev возвращает 403.
+  # Используем совместимый community-форк pgsty/minio на Docker Hub.
   minio:
-    image: minio/minio:latest
+    image: pgsty/minio:latest
     container_name: minio
     ports:
       - "9000:9000" # S3 API
@@ -124,11 +124,6 @@ services:
     command: server /data --console-address ":9001"
     volumes:
       - ./data/minio:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
 
   # LiveKit Egress — запись занятий
   livekit-egress:
@@ -144,5 +139,5 @@ services:
       livekit:
         condition: service_healthy
       minio:
-        condition: service_healthy
+        condition: service_started
     restart: unless-stopped

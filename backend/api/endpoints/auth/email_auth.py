@@ -1,6 +1,6 @@
 """Email-верификация: генерация кода, отправка, проверка"""
 
-import logging
+import hmac
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
@@ -8,7 +8,7 @@ from secrets import randbelow
 
 import aiosmtplib
 from fastapi import HTTPException, status
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from ...core import redis_client
 from ...core.config import settings
@@ -23,10 +23,11 @@ from ...core.redis_keys import (
     verify_code_key,
 )
 
-logger = logging.getLogger(__name__)
-
 _templates_dir = Path(__file__).resolve().parent.parent.parent / "templates" / "email"
-_jinja = Environment(loader=FileSystemLoader(str(_templates_dir)))
+_jinja = Environment(
+    loader=FileSystemLoader(str(_templates_dir)),
+    autoescape=select_autoescape(["html", "xml"]),
+)
 
 
 def generate_verification_code() -> str:
@@ -68,7 +69,7 @@ async def verify_code(email: str, code: str) -> bool:
         )
 
     stored = await redis_client.get_cache(verify_code_key(email))
-    if stored is None or stored != code:
+    if stored is None or not hmac.compare_digest(stored, code):
         return False
 
     await redis_client.delete_cache(verify_code_key(email))
@@ -96,13 +97,15 @@ async def send_verification_email(to_email: str, code: str) -> None:
     msg.attach(MIMEText(html_body, "html", "utf-8"))
 
     is_prod = settings.ENVIRONMENT == "production"
+    # Порт 465 использует неявный TLS (SMTPS), порт 587 — STARTTLS.
+    use_implicit_tls = is_prod and settings.SMTP_PORT == 465
+    use_start_tls = is_prod and settings.SMTP_PORT != 465
     await aiosmtplib.send(
         msg,
         hostname=settings.SMTP_HOST,
         port=settings.SMTP_PORT,
         username=str(settings.SMTP_FROM_EMAIL) if is_prod else None,
         password=settings.SMTP_PASSWORD if is_prod else None,
-        use_tls=is_prod,
-        start_tls=False,
+        use_tls=use_implicit_tls,
+        start_tls=use_start_tls,
     )
-    logger.info("Код подтверждения отправлен на %s", to_email)

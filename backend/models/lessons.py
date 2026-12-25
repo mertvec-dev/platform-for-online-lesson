@@ -1,6 +1,6 @@
 """Модель таблицы lessons"""
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -66,13 +66,6 @@ class Lesson(SQLModel, table=True):
         sa_type=DateTime(timezone=True),  # type: ignore[arg-type]
     )
 
-    duration_minutes: int = Field(
-        default=60,
-        ge=1,
-        le=480,
-        description="Плановая длительность урока в минутах",
-    )
-
     started_at: datetime | None = Field(
         default=None,
         sa_type=DateTime(timezone=True),  # type: ignore[arg-type]
@@ -82,26 +75,26 @@ class Lesson(SQLModel, table=True):
         sa_type=DateTime(timezone=True),  # type: ignore[arg-type]
     )
 
+    egress_id: str | None = Field(
+        default=None,
+        max_length=255,
+        index=True,
+        sa_type=String(255),  # type: ignore[arg-type]
+    )
     recording_url: str | None = Field(
         default=None,
         max_length=500,
-        sa_type=String(500),
-    )
-
-    egress_id: str | None = Field(
-        default=None,
-        max_length=100,
-        sa_type=String(100),
+        sa_type=String(500),  # type: ignore[arg-type]
     )
 
     created_at: datetime = Field(
-        default_factory=lambda: datetime.now(UTC),
+        default_factory=lambda: datetime.now(timezone.utc),
         sa_type=DateTime(timezone=True),  # type: ignore[arg-type]
     )
     updated_at: datetime = Field(
-        default_factory=lambda: datetime.now(UTC),
+        default_factory=lambda: datetime.now(timezone.utc),
         sa_type=DateTime(timezone=True),  # type: ignore[arg-type]
-        sa_column_kwargs={"onupdate": lambda: datetime.now(UTC)},
+        sa_column_kwargs={"onupdate": lambda: datetime.now(timezone.utc)},
     )
 
     # Отношения

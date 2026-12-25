@@ -1,6 +1,6 @@
 """Тесты LessonService"""
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,13 +40,11 @@ async def test_create_lesson(db_session: AsyncSession):
         title="Урок 1",
         description="Описание урока один",
         max_participants=30,
-        scheduled_at=datetime(2026, 7, 10, 12, 0, tzinfo=UTC),
-        duration_minutes=90,
+        scheduled_at=datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc),
         session=db_session,
     )
     assert lesson.status == LessonStatus.SCHEDULED
     assert lesson.title == "Урок 1"
-    assert lesson.duration_minutes == 90
 
 
 @pytest.mark.asyncio
@@ -59,8 +57,7 @@ async def test_start_lesson(db_session: AsyncSession):
         "Урок",
         "Описание урока один",
         30,
-        datetime(2026, 7, 10, 12, 0, tzinfo=UTC),
-        60,
+        datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc),
         db_session,
     )
     started = await service.start_lesson(lesson, None, db_session)
@@ -78,8 +75,7 @@ async def test_end_lesson(db_session: AsyncSession):
         "Урок",
         "Описание урока один",
         30,
-        datetime(2026, 7, 10, 12, 0, tzinfo=UTC),
-        60,
+        datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc),
         db_session,
     )
     await service.start_lesson(lesson, None, db_session)
@@ -98,8 +94,7 @@ async def test_cannot_start_ended_lesson(db_session: AsyncSession):
         "Урок",
         "Описание урока один",
         30,
-        datetime(2026, 7, 10, 12, 0, tzinfo=UTC),
-        60,
+        datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc),
         db_session,
     )
     await service.start_lesson(lesson, None, db_session)
@@ -122,14 +117,12 @@ async def test_update_lesson_changes_title(db_session: AsyncSession):
         "Старый заголовок",
         "Описание урока один",
         30,
-        datetime(2026, 7, 10, 12, 0, tzinfo=UTC),
-        60,
+        datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc),
         db_session,
     )
     updated = await service.update_lesson(
         lesson,
         "Новый заголовок",
-        None,
         None,
         None,
         None,
@@ -148,8 +141,7 @@ async def test_delete_lesson(db_session: AsyncSession):
         "Урок",
         "Описание урока один",
         30,
-        datetime(2026, 7, 10, 12, 0, tzinfo=UTC),
-        60,
+        datetime(2026, 7, 10, 12, 0, tzinfo=timezone.utc),
         db_session,
     )
     await service.delete_lesson(lesson, db_session)

@@ -1,6 +1,6 @@
 """Модель таблицы chat_messages"""
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from sqlalchemy import DateTime, String
@@ -25,6 +25,14 @@ class ChatMessage(SQLModel, table=True):
         ondelete="CASCADE",
     )
 
+    # NULL — общий чат курса (вне урока); значение — чат конкретного урока.
+    lesson_id: int | None = Field(
+        default=None,
+        foreign_key="lessons.id",
+        index=True,
+        ondelete="CASCADE",
+    )
+
     author_id: int = Field(
         foreign_key="users.id",
         index=True,
@@ -38,7 +46,7 @@ class ChatMessage(SQLModel, table=True):
     )
 
     created_at: datetime = Field(
-        default_factory=lambda: datetime.now(UTC),
+        default_factory=lambda: datetime.now(timezone.utc),
         sa_type=DateTime(timezone=True),  # type: ignore[arg-type]
         index=True,
     )

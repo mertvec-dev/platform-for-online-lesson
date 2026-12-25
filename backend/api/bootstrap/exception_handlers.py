@@ -23,6 +23,7 @@ async def http_exception_handler(
 ) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,
+        headers=exc.headers,
         content=ApiResponse.fail(
             message=str(exc.detail),
             status_code=exc.status_code,

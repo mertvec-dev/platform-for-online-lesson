@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
     "/{slug}/teachers",
     summary="Добавить учителей",
     response_model=ApiResponse[list[CourseTeacherRead]],
+    status_code=status.HTTP_201_CREATED,
 )
 async def add_teachers(
     body: AddCourseTeachers,

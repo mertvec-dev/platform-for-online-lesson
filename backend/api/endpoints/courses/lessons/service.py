@@ -1,7 +1,7 @@
 """Сервис для уроков"""
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import cast
 
 from fastapi import HTTPException, status
@@ -25,7 +25,6 @@ class LessonService:
         description: str,
         max_participants: int,
         scheduled_at: datetime,
-        duration_minutes: int,
         session: AsyncSession,
     ) -> Lesson:
         lesson = Lesson(
@@ -34,7 +33,6 @@ class LessonService:
             description=description,
             max_participants=max_participants,
             scheduled_at=scheduled_at,
-            duration_minutes=duration_minutes,
         )
         session.add(lesson)
         await session.commit()
@@ -57,12 +55,14 @@ class LessonService:
         limit: int = 100,
         offset: int = 0,
     ) -> list[Lesson]:
+        safe_limit = min(max(limit, 1), MAX_PAGE_SIZE)
+        safe_offset = max(offset, 0)
         stmt = (
             select(Lesson)
             .where(Lesson.course_id == course_id)  # type: ignore[arg-type]
             .order_by(Lesson.scheduled_at.desc())  # type: ignore
-            .limit(min(limit, MAX_PAGE_SIZE))
-            .offset(offset)
+            .limit(safe_limit)
+            .offset(safe_offset)
         )
         result = await session.execute(stmt)
         return cast("list[Lesson]", result.scalars().all())
@@ -74,7 +74,6 @@ class LessonService:
         description: str | None,
         max_participants: int | None,
         scheduled_at: datetime | None,
-        duration_minutes: int | None,
         session: AsyncSession,
     ) -> Lesson:
         if title is not None:
@@ -85,8 +84,6 @@ class LessonService:
             lesson.max_participants = max_participants
         if scheduled_at is not None:
             lesson.scheduled_at = scheduled_at
-        if duration_minutes is not None:
-            lesson.duration_minutes = duration_minutes
 
         await session.commit()
         logger.info("Обновлён урок: id=%d", lesson.id)
@@ -105,7 +102,7 @@ class LessonService:
             )
 
         lesson.status = LessonStatus.RUNNING
-        lesson.started_at = started_at or datetime.now(UTC)
+        lesson.started_at = started_at or datetime.now(timezone.utc)
         await session.commit()
 
         # Автозапуск записи
@@ -134,13 +131,19 @@ class LessonService:
             )
 
         lesson.status = LessonStatus.ENDED
-        lesson.ended_at = ended_at or datetime.now(UTC)
+        lesson.ended_at = ended_at or datetime.now(timezone.utc)
 
         # Остановка записи
         if lesson.egress_id:
             await egress_service.stop_recording(lesson.egress_id)
 
         await session.commit()
+
+        # Чистим эфемерное состояние breakout-комнат в Redis после завершения урока.
+        from .breakout import clear_breakout_state
+
+        await clear_breakout_state(lesson.id)
+
         logger.info("Урок завершён: id=%d", lesson.id)
         return lesson
 

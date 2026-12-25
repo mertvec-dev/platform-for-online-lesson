@@ -7,3 +7,5 @@ __pycache__/
 data/
 AGENTS.md
 livekit-egress.yaml
+frontend/node_modules/
+frontend/dist/

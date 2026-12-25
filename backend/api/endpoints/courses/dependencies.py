@@ -189,3 +189,33 @@ async def ensure_course_teacher_or_admin_by_slug(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Пользователь не является преподавателем этого курса",
     )
+
+
+async def ensure_can_view_course_members_by_slug(
+    course: Course = Depends(get_course_by_slug_or_404),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(db.get_session),
+) -> Course:
+    has_membership = await _course_membership_exists(
+        session, course.id, current_user.id
+    )
+    if CourseAccessPolicy.can_view_course_members(
+        current_user, course, has_membership=has_membership
+    ):
+        return course
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Недостаточно прав для просмотра участников курса",
+    )
+
+
+async def ensure_can_remove_course_members_by_slug(
+    course: Course = Depends(get_course_by_slug_or_404),
+    current_user: User = Depends(get_current_user),
+) -> Course:
+    if CourseAccessPolicy.can_remove_course_members(current_user, course):
+        return course
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Только создатель курса или администратор может исключать участников",
+    )

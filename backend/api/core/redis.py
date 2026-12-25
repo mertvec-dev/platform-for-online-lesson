@@ -1,14 +1,11 @@
 """Конфигурация Redis"""
 
-import logging
 from typing import Any, Optional, cast
 
 import redis.asyncio as redis
 from redis.asyncio.client import PubSub
 
 from .config import settings
-
-logger = logging.getLogger(__name__)
 
 
 class RedisClient:
@@ -26,13 +23,11 @@ class RedisClient:
             password=settings.REDIS_PASSWORD,
             decode_responses=True,
         )
-        logger.info("Redis подключен: %s:%s", settings.REDIS_HOST, settings.REDIS_PORT)
 
     async def close(self) -> None:
         if self._client:
-            await self._client.close()
+            await self._client.aclose()
             self._client = None
-            logger.info("Redis отключен")
 
     def get_client(self) -> redis.Redis:
         if not self._client:
@@ -67,21 +62,35 @@ class RedisClient:
         local_client = self.get_client()
         await local_client.delete(key)
 
+    async def get_delete_cache(self, key: str) -> Optional[str]:
+        """
+        Атомарно получает и удаляет значение из кэша по ключу (GETDEL).
+        """
+        local_client = self.get_client()
+        return cast(Optional[str], await local_client.getdel(key))
+
     # === rate-limiting ===
+
+    # Lua выполняется на стороне Redis целиком за один шаг (атомарно):
+    # TTL ставим только при первом запросе (current == 1), чтобы повторные
+    # попытки не продлевали блокировку бесконечно.
+    _INCR_WITH_TTL_SCRIPT = """
+    local current = redis.call('INCR', KEYS[1])
+    if current == 1 then
+        redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+    end
+    return current
+    """
 
     async def incr_with_ttl(self, key: str, ttl: int) -> int:
         """
-        Совершает инкремент счетчика и устанавливает TTL для ключа
+        Атомарно увеличивает счётчик и выставляет TTL только при первом запросе.
 
-        Возвращает новое значение
+        Фиксированное окно не сбрасывается повторными запросами клиента.
         """
         _client = self.get_client()
-
-        pipe = _client.pipeline()
-        pipe.incr(key)
-        pipe.expire(key, ttl)
-        result = await pipe.execute()
-        return result[0]
+        result = await _client.eval(self._INCR_WITH_TTL_SCRIPT, 1, key, ttl)
+        return int(result)
 
     async def is_rate_limited(
         self, key: str, limit: int, window: int, scope: str = "default"
@@ -129,7 +138,7 @@ class RedisPubSub:
             await pubsub.unsubscribe(channel)
         else:
             await pubsub.unsubscribe()
-        await pubsub.close()
+        await pubsub.aclose()
 
     async def listen(self, pubsub: PubSub):
         """Асинхронный генератор для прослушивания сообщений"""

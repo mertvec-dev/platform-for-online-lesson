@@ -1,17 +1,22 @@
 """Сервис инвайт-токенов для преподавателей"""
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from secrets import token_urlsafe
 from typing import cast
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .....models import TeacherInvite
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    """Приводит naive datetime (например, из SQLite) к UTC для безопасного сравнения."""
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 class TeacherInviteService:
@@ -59,17 +64,44 @@ class TeacherInviteService:
                 status_code=status.HTTP_410_GONE, detail="Токен деактивирован"
             )
 
-        if invite.expires_at and invite.expires_at < datetime.now(UTC):
+        now = datetime.now(timezone.utc)
+        if invite.expires_at and _ensure_utc(invite.expires_at) < now:
             raise HTTPException(
                 status_code=status.HTTP_410_GONE, detail="Срок действия токена истёк"
             )
 
-        if invite.max_uses and invite.used_count >= invite.max_uses:
+        if invite.max_uses is not None and invite.used_count >= invite.max_uses:
             raise HTTPException(
                 status_code=status.HTTP_410_GONE,
                 detail="Лимит использований токена исчерпан",
             )
 
+        # Атомарный условный UPDATE: даже если два запроса пройдут проверки выше
+        # одновременно, БД увеличит used_count только для одного (если лимит = 1).
+        stmt = (
+            update(TeacherInvite)
+            .where(
+                TeacherInvite.id == invite.id,  # type: ignore[arg-type]
+                TeacherInvite.is_active.is_(True),  # type: ignore[attr-defined]
+                or_(
+                    TeacherInvite.max_uses.is_(None),  # type: ignore[attr-defined]
+                    TeacherInvite.used_count < TeacherInvite.max_uses,  # type: ignore[arg-type]
+                ),
+                or_(
+                    TeacherInvite.expires_at.is_(None),  # type: ignore[attr-defined]
+                    TeacherInvite.expires_at >= now,  # type: ignore[arg-type]
+                ),
+            )
+            .values(used_count=TeacherInvite.used_count + 1)
+        )
+        result = await session.execute(stmt)
+        if result.rowcount != 1:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="Токен больше недействителен или лимит использований исчерпан",
+            )
+
+        await session.refresh(invite)
         logger.info("Инвайт-токен преподавателя использован: id=%d", invite.id)
         return invite
 
